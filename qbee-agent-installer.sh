@@ -34,7 +34,7 @@ trap cleanup EXIT INT TERM
 if command -v wget >/dev/null 2>&1; then
   GET="wget -qO-"
 elif command -v curl >/dev/null 2>&1; then
-  GET="curl -sSL"
+  GET="curl -fsSL"
 else
   die "No suitable download tool found. Please install curl or wget and try again."
 fi
@@ -88,21 +88,29 @@ if [[ -z $QBEE_AGENT_VERSION ]]; then
   info "No package version provided, using latest release."
   TAG="$($GET "$LATEST_TAG_URL" | tr -d '[:space:]')" || die "Failed to query latest release"
 else
-  # --- Remove trailing .0 if present ---
-  TAG="${QBEE_AGENT_VERSION%.0}"
+  TAG="$QBEE_AGENT_VERSION"
 fi
 
 [[ -n "$TAG" ]] || die "Failed to determine package version"
 
-# --- extract major version ---
-MAJOR_VERSION="${TAG%%.*}"
+# --- Version without a trailing .0, the package version is derived from it ---
+BASE_VERSION="${TAG%.0}"
 
+# --- extract major version ---
+MAJOR_VERSION="${BASE_VERSION%%.*}"
+
+# --- Releases are tagged YYYY.W.N since the tags carry a patch number, and
+# --- YYYY.WW before that, with packages named YYYY.WW.0. The version is tried
+# --- as given first, then in the other form, so both kinds can be installed.
+ALT_TAG=""
 if (( MAJOR_VERSION < 2025 )); then
-  PKG_VERSION="$TAG"
+  PKG_VERSION="$BASE_VERSION"
+  [[ "$TAG" == "$BASE_VERSION" ]] || ALT_TAG="$BASE_VERSION"
 else
-  case "$TAG" in
-    *.*.*) PKG_VERSION="$TAG" ;;
-    *.*)   PKG_VERSION="${TAG}.0" ;;
+  case "$BASE_VERSION" in
+    *.*.*) PKG_VERSION="$BASE_VERSION" ;;
+    *.*)   PKG_VERSION="${BASE_VERSION}.0"
+           if [[ "$TAG" == "$BASE_VERSION" ]]; then ALT_TAG="${TAG}.0"; else ALT_TAG="$BASE_VERSION"; fi ;;
     *)     die "Unexpected tag format: $TAG" ;;
   esac
 fi
@@ -143,12 +151,17 @@ fi
 info "Detected package manager: $PACKAGE_MANAGER"
 
 # --- Download package ---
-DOWNLOAD_BASE_URL="https://github.com/$REPO/releases/download/$TAG"
-CHECKSUM_URL="$DOWNLOAD_BASE_URL/checksums.txt"
-PACKAGE_URL="$DOWNLOAD_BASE_URL/${PACKAGE_FILE}"
+RELEASES_URL="https://github.com/$REPO/releases/download"
 
-info "Downloading checksums: $CHECKSUM_URL"
-$GET "$CHECKSUM_URL" > checksums.txt || die "Failed to download checksums"
+info "Downloading checksums: $RELEASES_URL/$TAG/checksums.txt"
+if ! $GET "$RELEASES_URL/$TAG/checksums.txt" > checksums.txt; then
+  [[ -n "$ALT_TAG" ]] || die "Failed to download checksums"
+  info "Could not download checksums for $TAG, trying $ALT_TAG"
+  TAG="$ALT_TAG"
+  $GET "$RELEASES_URL/$TAG/checksums.txt" > checksums.txt || die "Failed to download checksums"
+fi
+
+PACKAGE_URL="$RELEASES_URL/$TAG/${PACKAGE_FILE}"
 
 info "Downloading package: $PACKAGE_URL"
 $GET "$PACKAGE_URL" > "$PACKAGE_FILE" || die "Failed to download package $PACKAGE_FILE"
